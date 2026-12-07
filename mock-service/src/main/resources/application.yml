@@ -1,0 +1,21 @@
+server:
+  port: ${MOCK_PORT:9001}
+
+spring:
+  application:
+    name: mock-service
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: always
+
+logging:
+  level:
+    root: INFO
+    com.example.mock: DEBUG
+    reactor.netty: WARN

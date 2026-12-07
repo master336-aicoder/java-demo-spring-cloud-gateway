@@ -1,0 +1,27 @@
+# ---------- build ----------
+target/
+*.jar
+*.war
+*.class
+
+# ---------- IDE ----------
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.project
+.classpath
+
+# ---------- logs ----------
+*.log
+logs/
+nohup.out
+
+# ---------- OS ----------
+.DS_Store
+Thumbs.db
+
+# ---------- 本地临时 ----------
+*.tar.gz

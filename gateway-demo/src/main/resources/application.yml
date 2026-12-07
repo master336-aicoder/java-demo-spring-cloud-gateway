@@ -1,0 +1,204 @@
+server:
+  port: 18080
+  netty:
+    connection-timeout: 3s
+
+spring:
+  application:
+    name: gateway-demo
+
+  # ============ 静态路由 ============
+  cloud:
+    gateway:
+      # 路由缓存：routes 变更后自动刷新（配合 RefreshRoutesEvent）
+      route:
+        # 关闭该开关可让路由变更立即生效（生产慎用，会失去缓存带来的性能收益）
+        refresh-enabled: true
+
+      # ---------------- 全局 HTTP 客户端（Reactor Netty）调优 ----------------
+      httpclient:
+        connect-timeout: 3000        # 建立 TCP 连接超时（毫秒）
+        response-timeout: 5s         # 等待下游响应的超时（Duration 类型）
+        pool:
+          type: elastic              # elastic | fixed
+          max-connections: 500       # 最大连接数
+          acquire-timeout: 45000     # 从连接池获取连接的超时（毫秒，-1 表示不等待）
+        # 是否在转发前禁用 Netty 的响应缓存（默认 false，保持性能）
+
+      # ---------------- 路由定义 ----------------
+      routes:
+        # 路由 1：公开接口，免鉴权
+        - id: public-api
+          uri: ${gateway.demo.mock-base-url:http://127.0.0.1:9001}
+          predicates:
+            - Path=/api/public/**
+          filters:
+            - StripApiPrefix=/api,/          # 快捷写法：剥离 /api 前缀
+            - RequestLog=PUBLIC
+
+        # 路由 2：订单服务，需要鉴权，启用熔断降级
+        - id: order-service
+          uri: ${gateway.demo.mock-base-url:http://127.0.0.1:9001}
+          predicates:
+            - Path=/api/order/**
+          filters:
+            - StripApiPrefix=/api,/
+            - RequestLog=ORDER
+            # 熔断：CircuitBreaker 名称需与 spring.cloud.gateway.filter.circuit-breaker 下配置对应
+            - name: CircuitBreaker
+              args:
+                name: orderServiceCB
+                fallbackUri: forward:/fallback
+
+        # 路由 3：商品服务，演示限流 + 重试
+        - id: product-service
+          uri: ${gateway.demo.mock-base-url:http://127.0.0.1:9001}
+          predicates:
+            - Path=/api/product/**
+          filters:
+            - StripApiPrefix=/api,/
+            - RequestLog=PRODUCT
+            # 限流：每分钟 10 个令牌，补充 10 个，键由 keyResolver 决定
+            - name: RequestRateLimiter
+              args:
+                replenish-rate: 10
+                burst-capacity: 10
+                requested-tokens: 1
+            # 重试：仅对 GET 重试，最多 3 次，指数退避
+            - name: Retry
+              args:
+                retries: 3
+                statuses: BAD_GATEWAY,SERVICE_UNAVAILABLE,GATEWAY_TIMEOUT
+                methods: GET
+                backoff:
+                  firstBackoff: 50ms
+                  maxBackoff: 500ms
+                  factor: 2
+                  basedOnPreviousValue: false
+
+        # 路由 4：熔断降级专用路由（与限流路由分开，避免限流干扰熔断的验证）
+        - id: breaker-service
+          uri: ${gateway.demo.mock-base-url:http://127.0.0.1:9001}
+          predicates:
+            - Path=/api/breaker/**
+          filters:
+            # 剥离 /api/breaker 前缀，使 /api/breaker/product/fail -> /product/fail
+            - StripApiPrefix=/api/breaker,/
+            - RequestLog=BREAKER
+            # 熔断：name 对应 resilience4j.circuitbreaker.instances 下的实例名
+            - name: CircuitBreaker
+              args:
+                name: breakerServiceCB
+                fallbackUri: forward:/fallback
+                # 关键：指定哪些响应状态码视为"失败"。
+                # 不配置时，5xx 只是正常返回的响应，不会触发熔断，
+                # 只有连接异常/超时才会被计入失败。
+                statusCodes:
+                  - 500
+                  - "502"
+                  - "503"
+                  - "504"
+
+        # 路由 5：用户服务，使用 lb:// 协议演示服务发现 + 负载均衡
+        - id: user-service-lb
+          uri: lb://mock-user-service
+          predicates:
+            - Path=/api/user/**
+          filters:
+            - StripApiPrefix=/api,/
+            - RequestLog=USER-LB
+
+        # 路由 6：演示多断言组合（Path + Method + Header）
+        - id: multi-predicate
+          uri: ${gateway.demo.mock-base-url:http://127.0.0.1:9001}
+          predicates:
+            - Path=/api/multi/**
+            - Method=GET,POST
+            - Header=X-Canary, true
+          filters:
+            - StripApiPrefix=/api,/
+            - RequestLog=MULTI
+
+      # ---------------- 熔断器配置 ----------------
+      # ---------------- 全局过滤器开关 ----------------
+      filter:
+        circuit-breaker:
+          enabled: true
+        request-rate-limiter:
+          enabled: true
+        retry:
+          enabled: true
+
+    # ---------------- 简单服务发现（模拟注册中心）----------------
+    # 使用 Spring Cloud LoadBalancer 的 SimpleDiscoveryClient：
+    # 不依赖 Nacos/Eureka，也能演示 lb:// 的服务发现与负载均衡
+    # 注意：本段必须缩进在 spring.cloud 之下，
+    # 否则会被解析成 spring.discovery.* 而完全不生效
+    discovery:
+      client:
+        simple:
+          instances:
+            mock-user-service:
+              - uri: http://127.0.0.1:9002
+              - uri: http://127.0.0.1:9003
+# ---------------- 自定义配置 ----------------
+gateway:
+  demo:
+    auth-token: demo-token-2024
+    permit-paths:
+      - /api/public/**
+      - /actuator/**
+      - /admin/**
+      - /fallback
+    circuit-breaker-minimum-number-of-calls: 5
+    circuit-breaker-failure-rate-threshold: 50
+    circuit-breaker-wait-duration-in-open-state: 5
+    expose-latency-header: true
+    mock-base-url: http://127.0.0.1:9001
+
+# ---------------- 熔断器（Resilience4j）参数 ----------------
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 5s
+        permitted-number-of-calls-in-half-open-state: 2
+        automatic-transition-from-open-to-half-open-enabled: true
+    instances:
+      orderServiceCB:
+        base-config: default
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 5s
+      breakerServiceCB:
+        base-config: default
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 5s
+
+# ---------------- Actuator ----------------
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,gateway,metrics,refresh
+  endpoint:
+    health:
+      show-details: always
+    gateway:
+      enabled: true
+
+logging:
+  level:
+    root: INFO
+    com.example.gateway: DEBUG
+    org.springframework.cloud.gateway: INFO
+    reactor.netty: WARN

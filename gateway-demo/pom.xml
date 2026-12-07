@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.example</groupId>
+        <artifactId>java-demo-spring-cloud-gateway</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>gateway-demo</artifactId>
+    <name>gateway-demo</name>
+    <description>基于 Spring Cloud Gateway 4.1.9 的 API 网关示例</description>
+
+    <dependencies>
+        <!-- WebFlux 响应式栈：Spring Cloud Gateway 的运行基础，不能换成 Servlet 栈 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webflux</artifactId>
+        </dependency>
+
+        <!-- Spring Cloud Gateway 核心 -->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-gateway</artifactId>
+        </dependency>
+
+        <!-- 负载均衡：支撑 lb:// 协议的服务发现路由 -->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-loadbalancer</artifactId>
+        </dependency>
+
+        <!-- 熔断降级：Spring Cloud CircuitBreaker + Resilience4j 实现 -->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-circuitbreaker-resilience4j</artifactId>
+        </dependency>
+
+        <!--
+          关键依赖：响应式熔断器适配层。
+          Spring Cloud Gateway 的 CircuitBreaker 过滤器基于 Reactor 实现，
+          而 spring-cloud-starter-circuitbreaker-resilience4j 并不会传递引入
+          resilience4j-reactor。没有它，
+          ReactiveResilience4JAutoConfiguration 上的
+          @ConditionalOnClass(io.github.resilience4j.reactor.circuitbreaker.operator.CircuitBreakerOperator)
+          不成立，ReactiveCircuitBreakerFactory 不会被创建，
+          最终表现为启动失败：
+          Unable to find GatewayFilterFactory with name CircuitBreaker
+        -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-reactor</artifactId>
+            <version>${resilience4j.version}</version>
+        </dependency>
+
+        <!-- 健康检查与指标暴露 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.projectreactor</groupId>
+            <artifactId>reactor-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <finalName>gateway-demo</finalName>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <mainClass>com.example.gateway.GatewayApplication</mainClass>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

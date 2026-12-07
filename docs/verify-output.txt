@@ -1,0 +1,97 @@
+############ 1. 基础路由转发（免鉴权路径）############
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 103
+X-Response-Time-Ms: 139
+
+{"message":"hello from mock-service","instancePort":"9001","instanceCount":2,"timestamp":1796641125643}
+############ 2. 鉴权拦截（缺少 token 应返回 401）############
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+X-Response-Time-Ms: 1
+content-length: 78
+
+{"error":"Unauthorized","message":"缺少或非法的 X-Auth-Token 请求头"}
+############ 3. 鉴权通过（携带正确 token）############
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 118
+X-Response-Time-Ms: 39
+
+{"message":"order-1001","instancePort":"9001","instanceCount":3,"timestamp":1796641125715,"gatewayAuthenticated":true}
+############ 4. Java DSL 路由（需要 X-Env=dev 头）############
+--- 4a 不带 X-Env 头：应匹配不到，返回 404 ---
+http_code=404
+--- 4b 带 X-Env=dev + token：应命中 Java DSL 路由 ---
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 103
+X-Response-Time-Ms: 7
+
+{"message":"hello from mock-service","instancePort":"9001","instanceCount":4,"timestamp":1796641125768}
+############ 5. 多断言路由（Path + Method + Header）############
+--- 5a 缺少 X-Canary 头：应 404 ---
+http_code=404
+--- 5b 带 X-Canary=true 且 GET：应命中 ---
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 111
+X-Response-Time-Ms: 7
+
+{"message":"multi-predicate","instancePort":"9001","instanceCount":5,"timestamp":1796641125795,"canary":"true"}--- 5c 带 X-Canary=true 但 POST：应 404（Method 断言不满足）---
+http_code=405
+
+############ 6. 负载均衡 lb:// （两个实例轮询）############
+第 1 次 -> "instancePort":"9003"
+第 2 次 -> "instancePort":"9002"
+第 3 次 -> "instancePort":"9003"
+第 4 次 -> "instancePort":"9002"
+第 5 次 -> "instancePort":"9003"
+第 6 次 -> "instancePort":"9002"
+
+############ 7. 限流（RequestRateLimiter：每秒补充 10 个，桶容量 10）############
+--- 连续请求 15 次（同一用户，共享同一个令牌桶），观察 429 ---
+200 200 200 200 200 200 200 200 200 200 200 429 429 429 200 
+--- 不同用户互不影响（每个用户独立令牌桶）---
+user-A: 200
+user-B: 200
+--- 限流响应头（应含 X-RateLimit-* 且 burst-capacity=10）---
+HTTP/1.1 200 OK
+X-RateLimit-Remaining-Tokens: 9
+X-RateLimit-Requested-Tokens: 1
+X-RateLimit-Burst-Capacity: 10
+X-RateLimit-Replenish-Rate: 10
+Content-Type: application/json
+Content-Length: 93
+X-Response-Time-Ms: 6
+
+############ 8. 熔断降级（CircuitBreaker + fallback）############
+--- 8a 连续触发 500，观察熔断器打开后走 fallback ---
+503 503 503 503 503 503 503 503 503 503 503 503 
+--- 8b 熔断打开后的响应体（应为 fallback 的 503 JSON）---
+HTTP/1.1 503 Service Unavailable
+Content-Type: application/json
+X-Response-Time-Ms: 1
+content-length: 125
+
+{"code":503,"error":"Service Unavailable","message":"下游服务暂时不可用，已触发熔断降级","path":"/fallback"}
+############ 9. 超时行为（下游延迟 10s，网关 response-timeout=5s）############
+http_code=504 time_total=5.009720s
+
+############ 10. 动态路由（新增路由后立即生效，无需重启）############
+--- 10a 新增一条动态路由 ---
+{"message":"路由已保存并生效","routeId":"dynamic-demo","uri":"http://127.0.0.1:9001"}
+--- 10b 立即访问新路由（应命中，说明热更新生效）---
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+X-Response-Time-Ms: 0
+content-length: 78
+
+{"error":"Unauthorized","message":"缺少或非法的 X-Auth-Token 请求头"}
+--- 10c 删除动态路由 ---
+{"message":"路由已删除","routeId":"dynamic-demo"}
+--- 10d 删除后再访问（应 404）---
+http_code=404
+
+############ 11. Actuator 路由清单 ############
+[{"predicate":"(Paths: [/java-dsl/**], match trailing slash: true && Header: X-Env regexp=dev)","route_id":"java-dsl-route","filters":["[com.example.gateway.filter.factory.StripApiPrefixGatewayFilterFactory$$Lambda/0x00007fcf1c45e0d8@791cd703, order = 0]","[com.example.gateway.filter.factory.RequestLogGatewayFilterFactory$$Lambda/0x00007fcf1c45e7f0@1ac84ac8, order = 0]"],"uri":"http://127.0.0.1:9001/api","order":-10},{"predicate":"Paths: [/api/public/**], match trailing slash: true","route_id":"public-api","filters":["[com.example.gateway.filter.factory.StripApiPrefixGatewayFilterFactory$$Lambda/0x00007fcf1c45e0d8@6d1085df, order = 1]","[com.example.gateway.filter.factory.RequestLogGatewayFilterFactory$$Lambda/0x00007fcf1c45e7f0@c75a45b, order = 2]"],"uri":"http://127.0.0.1:9001","order":0},{"predicate":"Paths: [/api/order/**], match trailing slash: true","route_id":"order-service","filters":["[com.example.gateway.filter.factory.StripApiPrefixGatewayFilterFactory$$Lambda/0x00007fcf1c45e0d8@10b3e284, order = 1]","[com.example.gateway.filter.factory.RequestLogGatewayFilterFactory$$Lambda/0x00007fcf1c45e7f0@4c5922f9, order = 2]","[[SpringCloudCircuitBreakerResilience4JFilterFactory name = 'orderServiceCB', fallback = forward:/fallback], order = 3]"],"uri":"http://127.0.0.1:9001","order":0},{"predicate":"Paths: [/api/product/**], match trailing slash: true","route_id":"product-service","filters":["[com.example.gateway.filter.factory.StripApiPrefixGatewayFilterFactory$$Lambda/0x00
